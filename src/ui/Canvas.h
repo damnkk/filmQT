@@ -1,19 +1,17 @@
-﻿#pragma once
-#include <QWidget>
-
-class PhotoSurface;
+#pragma once
+#include "PhotoSurface.h"
 
 class Canvas : public QWidget {
     Q_OBJECT
 public:
-    explicit Canvas(QWidget *parent = nullptr);
-    void open(const QString &path);
+    explicit Canvas(const SurfaceFactory &createSurface);
+    void present(film::Frame frame, const QString &path, bool newSource);
     void resetView();
     void setZoom(double factor);
 
 signals:
     void browse();
-    void loaded(const QString &path);
+    void openRequested(const QString &path);
     void statusChanged(const QString &text);
 
 protected:
@@ -32,6 +30,8 @@ private:
     void refresh();
     void zoomAt(double factor, QPointF anchor);
     PhotoSurface *surface;
+    QSize imageSize;
+    QRectF destination;
     QString filename;
     QPointF offset, last;
     double zoom = 1;

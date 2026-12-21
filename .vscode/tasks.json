@@ -1,0 +1,13 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build FilmQT",
+            "type": "cmake",
+            "command": "build",
+            "targets": ["FilmQT"],
+            "group": "build",
+            "problemMatcher": ["$msCompile"]
+        }
+    ]
+}

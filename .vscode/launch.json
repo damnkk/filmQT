@@ -1,0 +1,13 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "FilmQT (MSVC)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "preLaunchTask": "Build FilmQT",
+            "program": "${command:cmake.buildDirectory}/${command:cmake.buildType}/FilmQT.exe",
+            "cwd": "${workspaceFolder}"
+        }
+    ]
+}
