@@ -5,7 +5,7 @@ class Canvas : public QWidget {
     Q_OBJECT
 public:
     explicit Canvas(const SurfaceFactory &createSurface);
-    void present(film::Frame frame, const QString &path, bool newSource);
+    void present(film::RenderRequest frame, const QString &path, bool newSource);
     void resetView();
     void setZoom(double factor);
 

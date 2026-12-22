@@ -115,7 +115,7 @@ void MainWindow::collectFrame() {
     }
     const auto path = QString::fromStdString(update->path);
     controls->setPath(path);
-    canvas->present(std::get<film::Frame>(std::move(update->result)), path,
+    canvas->present(std::get<film::RenderRequest>(std::move(update->result)), path,
                     update->sourceId != displayedSource);
     displayedSource = update->sourceId;
 }

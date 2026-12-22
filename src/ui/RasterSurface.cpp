@@ -6,8 +6,8 @@ class RasterSurface final : public PhotoSurface {
 public:
     using PhotoSurface::PhotoSurface;
 
-    void present(film::Frame frame) override {
-        pixels = std::get<film::ImagePtr>(std::move(frame.data));
+    void present(film::RenderRequest frame) override {
+        pixels = std::move(frame.source);
         update();
     }
 

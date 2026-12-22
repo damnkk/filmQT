@@ -7,6 +7,42 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QRhiWidget>
+#include <QScreen>
+#include <QTimer>
+
+static int testVulkan() {
+    Canvas canvas(createVulkanSurface);
+    canvas.resize(400, 300);
+    canvas.show();
+    auto *widget = canvas.findChild<QRhiWidget *>();
+    auto source = std::make_shared<film::Image>(film::Image{
+        2, 2, film::PixelFormat::RGB8, 8, {255,0,0, 0,255,0, 0,0, 0,0,255, 255,255,255, 0,0}});
+    for (int i = 0; i < 4; ++i) {
+        if (i == 3)
+            source = std::make_shared<film::Image>(film::Image{1, 1, film::PixelFormat::Gray8, 4, {123,0,0,0}});
+        if (i == 2) canvas.setZoom(180);
+        else canvas.present({unsigned(i), 1, source, {}}, "test", i != 1);
+        QEventLoop loop;
+        QTimer::singleShot(500, &loop, &QEventLoop::quit);
+        loop.exec();
+        // Only the test reads the composited window.
+        const auto pos = canvas.mapToGlobal(QPoint()) - canvas.screen()->geometry().topLeft();
+        const auto screen = canvas.screen()->grabWindow(0, pos.x(), pos.y(), canvas.width(), canvas.height()).toImage();
+        if (widget->fixedColorBufferSize() != QSize(source->width, source->height) || screen.isNull()) return 1;
+        const int delta = qRound(widget->width() * canvas.devicePixelRatioF() / 4);
+        const QPoint center(screen.width() / 2, screen.height() / 2);
+        const auto color = screen.pixelColor(center - QPoint(delta, delta));
+        if (i == 3) {
+            if (color != QColor(123,123,123)) return 2;
+        } else if (color != QColor(Qt::red) ||
+                   screen.pixelColor(center + QPoint(delta, -delta)) != QColor(Qt::green) ||
+                   screen.pixelColor(center + QPoint(-delta, delta)) != QColor(Qt::blue)) {
+            return 3;
+        }
+    }
+    return 0;
+}
 
 struct RecordingRenderer : film::Renderer {
     std::vector<film::RenderRequest> requests;
@@ -20,13 +56,14 @@ struct TestSurface : PhotoSurface {
     using PhotoSurface::PhotoSurface;
     Viewport view;
     int frames = 0;
-    void present(film::Frame) override { ++frames; }
+    void present(film::RenderRequest) override { ++frames; }
     void setView(const Viewport &next) override { view = next; }
 };
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setStyle("Fusion");
+    if (app.arguments().contains("--vulkan")) return testVulkan();
     RecordingRenderer renderer;
     film::Editor editor(renderer);
     TestSurface *surface = nullptr;
@@ -75,8 +112,7 @@ int main(int argc, char **argv) {
     raster.resize(400, 300);
     raster.setAttribute(Qt::WA_DontShowOnScreen);
     raster.show();
-    const auto image = renderer.requests.back().source;
-    raster.present({2, 1, image}, path, true);
+    raster.present(renderer.requests.back(), path, true);
     app.processEvents();
     const auto output = raster.grab().toImage();
     if (output.pixelColor(output.width() / 4, output.height() / 2) != QColor('a', 'b', 'c'))

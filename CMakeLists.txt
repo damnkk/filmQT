@@ -4,17 +4,19 @@ project(FilmQT VERSION 0.1.0 LANGUAGES CXX)
 option(FILMQT_BUILD_UI "Build the Qt editor" ON)
 include(CTest)
 find_package(OpenImageIO CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 if(MSVC)
     add_compile_options(/utf-8)
 endif()
 
 add_library(FilmEngine STATIC
+    src/engine/Json.cpp src/engine/Json.h
     src/engine/Image.h src/engine/Image.cpp
     src/engine/Parameters.h src/engine/Renderer.h src/engine/PreviewRenderer.cpp
 )
 target_compile_features(FilmEngine PUBLIC cxx_std_17)
 target_include_directories(FilmEngine PUBLIC src)
-target_link_libraries(FilmEngine PRIVATE OpenImageIO::OpenImageIO)
+target_link_libraries(FilmEngine PUBLIC nlohmann_json::nlohmann_json PRIVATE OpenImageIO::OpenImageIO)
 
 add_library(FilmEditor STATIC src/editor/Editor.h src/editor/Editor.cpp)
 target_link_libraries(FilmEditor PUBLIC FilmEngine)
@@ -63,7 +65,8 @@ if(MSVC AND NOT CMAKE_CONFIGURATION_TYPES)
     endif()
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Vulkan REQUIRED)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets GuiPrivate)
 if(MSVC AND NOT CMAKE_CONFIGURATION_TYPES)
     foreach(_module Core Gui Widgets QWindowsIntegrationPlugin)
         get_target_property(_configs Qt6::${_module} IMPORTED_CONFIGURATIONS)
@@ -77,10 +80,11 @@ add_library(FilmUI STATIC
     src/ui/Canvas.cpp src/ui/Canvas.h
     src/ui/Controls.cpp src/ui/Controls.h
     src/ui/MainWindow.cpp src/ui/MainWindow.h
-    src/ui/PhotoSurface.h src/ui/RasterSurface.cpp
+    src/ui/PhotoSurface.h src/ui/RasterSurface.cpp src/ui/VulkanSurface.cpp
+    src/engine/VulkanPreview.h src/engine/VulkanPreview.cpp
 )
 set_target_properties(FilmUI PROPERTIES AUTOMOC ON)
-target_link_libraries(FilmUI PUBLIC FilmEditor Qt6::Widgets)
+target_link_libraries(FilmUI PUBLIC FilmEditor Qt6::Widgets PRIVATE Qt6::GuiPrivate Vulkan::Vulkan)
 
 # Keep the deployed Qt DLLs and platform plugins separate across configurations.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")

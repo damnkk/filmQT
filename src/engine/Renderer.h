@@ -12,16 +12,9 @@ struct RenderRequest {
     Parameters parameters;
 };
 
-// A backend can retain its own texture, layout and synchronization metadata here.
-struct GpuFrame {
-    virtual ~GpuFrame() = default;
-};
-struct Frame {
-    int width, height;
-    std::variant<ImagePtr, std::shared_ptr<const GpuFrame>> data;
-};
+// A successful submission forwards the snapshot for recording on the UI device.
 struct RenderError { std::string message; };
-using RenderResult = std::variant<Frame, RenderError>;
+using RenderResult = std::variant<RenderRequest, RenderError>;
 
 class Renderer {
 public:

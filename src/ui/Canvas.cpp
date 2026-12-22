@@ -14,8 +14,8 @@ Canvas::Canvas(const SurfaceFactory &createSurface) : surface(createSurface(this
     setCursor(Qt::PointingHandCursor);
 }
 
-void Canvas::present(film::Frame frame, const QString &path, bool newSource) {
-    imageSize = QSize(frame.width, frame.height);
+void Canvas::present(film::RenderRequest frame, const QString &path, bool newSource) {
+    imageSize = QSize(frame.source->width, frame.source->height);
     filename = QFileInfo(path).fileName();
     surface->present(std::move(frame));
     setCursor(Qt::OpenHandCursor);
