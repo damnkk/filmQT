@@ -10,8 +10,7 @@
 #include <QSplitter>
 #include <QVBoxLayout>
 
-MainWindow::MainWindow(film::Editor &session, const SurfaceFactory &createSurface)
-    : editor(session), canvas(new Canvas(createSurface)), controls(new Controls(session.parameters())) {
+MainWindow::MainWindow() : canvas(new Canvas), controls(new Controls) {
     setStyleSheet(R"(
         QWidget { background: black; color: #d6d6d6; font: 12px "Segoe UI"; }
         QSplitter::handle { background: #191919; }
@@ -78,44 +77,23 @@ MainWindow::MainWindow(film::Editor &session, const SurfaceFactory &createSurfac
     connect(canvas, &Canvas::browse, this, browse);
     connect(controls, &Controls::browse, this, browse);
     connect(canvas, &Canvas::openRequested, this, &MainWindow::open);
-    connect(controls, &Controls::edited, this, [this] {
-        editor.setParameters(controls->parameters());
-        collectFrame();
-    });
-    connect(controls, &Controls::preview, this, [this] {
-        editor.preview();
-        collectFrame();
-    });
-    poll.setInterval(8);
-    connect(&poll, &QTimer::timeout, this, &MainWindow::collectFrame);
+    connect(controls, &Controls::edited, this, [this] { preview(film::Engine::Trigger::Edit); });
+    connect(controls, &Controls::preview, this, [this] { preview(film::Engine::Trigger::Preview); });
     new QShortcut(QKeySequence::Open, this, browse);
     new QShortcut(QKeySequence("Ctrl+0"), this, [this] { canvas->resetView(); });
 }
 
 void MainWindow::open(const QString &path) {
-    try {
-        editor.open(path.toStdString());
-    } catch (const std::exception &e) {
-        QMessageBox::warning(this, "Import", QString::fromUtf8(e.what()));
-        return;
-    }
-    collectFrame();
+    preview(film::Engine::Trigger::Open, path);
 }
 
-void MainWindow::collectFrame() {
-    auto update = editor.takeUpdate();
-    if (!update) {
-        if (editor.pending() && !poll.isActive()) poll.start();
-        return;
+void MainWindow::preview(film::Engine::Trigger trigger, const QString &path) {
+    try {
+        auto &engine = film::Engine::instance();
+        if (!engine.dispatchCompute(controls->parameters(), trigger, path.toStdString())) return;
+        if (!path.isEmpty()) controls->setPath(path);
+        canvas->present(engine.getResultImage(), path);
+    } catch (const std::exception &e) {
+        QMessageBox::warning(this, "Preview", QString::fromUtf8(e.what()));
     }
-    poll.stop();
-    if (auto *error = std::get_if<film::RenderError>(&update->result)) {
-        QMessageBox::warning(this, "Preview", QString::fromStdString(error->message));
-        return;
-    }
-    const auto path = QString::fromStdString(update->path);
-    controls->setPath(path);
-    canvas->present(std::get<film::RenderRequest>(std::move(update->result)), path,
-                    update->sourceId != displayedSource);
-    displayedSource = update->sourceId;
 }

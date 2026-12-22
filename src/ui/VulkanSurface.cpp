@@ -1,105 +1,82 @@
-#include "engine/VulkanPreview.h"
-#include "PhotoSurface.h"
-#include <QRhiWidget>
+#include "VulkanSurface.h"
 #include <QMessageBox>
 #include <rhi/qrhi_platform.h>
 
 namespace {
-class PreviewWidget final : public QRhiWidget {
-public:
-    explicit PreviewWidget(QWidget *parent) : QRhiWidget(parent) {
-        setApi(Api::Vulkan);
-        connect(this, &QRhiWidget::renderFailed, this, [this] {
-            if (failed) return;
-            failed = true;
-            QMessageBox::warning(this, "Preview", "Cannot create the Vulkan preview. Check the device and image size.");
-        }, Qt::QueuedConnection);
-        setAutoRenderTarget(false);
-        setColorBufferFormat(TextureFormat::RGBA8);
+bool copyPreview(VkCommandBuffer cmd, VkDevice device, film::Image &result, VkImage preview,
+                 VkExtent2D extent, VkImageLayout previousLayout) {
+    if (!result.m_image || result.m_device != device || result.m_image == preview ||
+        result.m_currentLayout == VK_IMAGE_LAYOUT_UNDEFINED ||
+        result.m_extent.width != extent.width || result.m_extent.height != extent.height)
+        return false;
+
+    film::Image target;
+    target.m_image = preview;
+    target.m_currentLayout = previousLayout;
+    if (previousLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        target.m_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        target.m_access = VK_ACCESS_SHADER_READ_BIT;
+    } else if (previousLayout != VK_IMAGE_LAYOUT_UNDEFINED && previousLayout != VK_IMAGE_LAYOUT_PREINITIALIZED) {
+        target.m_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        target.m_access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     }
 
-    void present(film::RenderRequest next) {
-        request = std::move(next);
-        setFixedColorBufferSize(request.source->width, request.source->height);
-        dirty = true;
-        update();
-    }
-
-private:
-    void releaseResources() override {
-        source.reset();
-        uploaded.reset();
-        dirty = true;
-    }
-
-    void initialize(QRhiCommandBuffer *) override { dirty = true; }
-
-    void render(QRhiCommandBuffer *cb) override {
-        if (!dirty || !request.source) return;
-        if (rhi()->backend() != QRhi::Vulkan || colorTexture()->pixelSize() != fixedColorBufferSize()) {
-            emit renderFailed();
-            return;
-        }
-        const bool upload = uploaded != request.source;
-        if (upload) {
-            auto texture = std::unique_ptr<QRhiTexture>(rhi()->newTexture(
-                QRhiTexture::RGBA8, fixedColorBufferSize(), 1, QRhiTexture::UsedAsTransferSource));
-            if (!texture->create()) {
-                emit renderFailed();
-                return;
-            }
-            const auto &image = *request.source;
-            const auto format = image.format == film::PixelFormat::Gray8
-                ? QImage::Format_Grayscale8 : QImage::Format_RGB888;
-            const QImage pixels(image.pixels.data(), image.width, image.height, image.rowBytes, format);
-            const auto rgba = pixels.convertToFormat(QImage::Format_RGBA8888);
-            if (rgba.isNull()) {
-                emit renderFailed();
-                return;
-            }
-            auto *batch = rhi()->nextResourceUpdateBatch();
-            batch->uploadTexture(texture.get(), rgba);
-            cb->resourceUpdate(batch);
-            source = std::move(texture);
-            uploaded = request.source;
-        }
-
-        // Flush the QRhi upload before recording into the same Vulkan command buffer.
-        cb->beginExternal();
-        const auto *vk = static_cast<const QRhiVulkanNativeHandles *>(rhi()->nativeHandles());
-        const auto cmd = static_cast<const QRhiVulkanCommandBufferNativeHandles *>(cb->nativeHandles())->commandBuffer;
-        const auto input = source->nativeTexture();
-        const auto output = colorTexture()->nativeTexture();
-        const film::VulkanPreview target{
-            vk->physDev, vk->dev, vk->gfxQueueFamilyIdx, cmd, VkImage(input.object), VkImage(output.object),
-            {uint32_t(request.source->width), uint32_t(request.source->height)}, VkImageLayout(output.layout),
-            VkImageLayout(input.layout)};
-        film::recordPreview(request, target);
-        source->setNativeLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        colorTexture()->setNativeLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        cb->endExternal();
-        dirty = false;
-        failed = false;
-    }
-
-    film::RenderRequest request{};
-    film::ImagePtr uploaded;
-    std::unique_ptr<QRhiTexture> source;
-    bool dirty = true;
-    bool failed = false;
-};
-
-class VulkanSurface final : public PhotoSurface {
-public:
-    explicit VulkanSurface(QWidget *parent) : PhotoSurface(parent), widget(new PreviewWidget(this)) {}
-    void present(film::RenderRequest request) override { widget->present(std::move(request)); }
-    void setView(const Viewport &view) override {
-        const auto dpr = devicePixelRatioF();
-        widget->setGeometry(QRectF(view.destination.topLeft() / dpr, view.destination.size() / dpr).toRect());
-    }
-private:
-    PreviewWidget *widget;
-};
+    result.transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    target.transition(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {extent.width, extent.height, 1};
+    vkCmdCopyImage(cmd, result.m_image, result.m_currentLayout, preview, target.m_currentLayout, 1, &region);
+    target.transition(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    return true;
+}
 }
 
-PhotoSurface *createVulkanSurface(QWidget *parent) { return new VulkanSurface(parent); }
+VulkanSurface::VulkanSurface(QWidget *parent) : QRhiWidget(parent) {
+    setApi(Api::Vulkan);
+    connect(this, &QRhiWidget::renderFailed, this, [this] {
+        if (failed) return;
+        failed = true;
+        QMessageBox::warning(this, "Preview", "Cannot create the Vulkan preview. Check the device and image size.");
+    }, Qt::QueuedConnection);
+    setAutoRenderTarget(false);
+    setColorBufferFormat(TextureFormat::RGBA8);
+}
+
+void VulkanSurface::present(film::ImagePtr next) {
+    result = std::move(next);
+    setFixedColorBufferSize(result->m_extent.width, result->m_extent.height);
+    dirty = true;
+    update();
+}
+
+void VulkanSurface::releaseResources() {
+    result.reset();
+    dirty = true;
+}
+
+void VulkanSurface::render(QRhiCommandBuffer *cb) {
+    if (!dirty || !result) return;
+    if (rhi()->backend() != QRhi::Vulkan || colorTexture()->pixelSize() != fixedColorBufferSize()) {
+        emit renderFailed();
+        return;
+    }
+    cb->beginExternal();
+    const auto *vk = static_cast<const QRhiVulkanNativeHandles *>(rhi()->nativeHandles());
+    const auto cmd = static_cast<const QRhiVulkanCommandBufferNativeHandles *>(cb->nativeHandles())->commandBuffer;
+    const auto output = colorTexture()->nativeTexture();
+    const auto size = colorTexture()->pixelSize();
+    const bool copied = copyPreview(cmd, vk->dev, *result, VkImage(output.object),
+        {uint32_t(size.width()), uint32_t(size.height())}, VkImageLayout(output.layout));
+    if (copied) colorTexture()->setNativeLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    cb->endExternal();
+    if (!copied) {
+        emit renderFailed();
+        return;
+    }
+    dirty = false;
+    failed = false;
+}

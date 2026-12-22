@@ -1,11 +1,14 @@
 #pragma once
-#include "PhotoSurface.h"
+#include "engine/VulkanImage.h"
+#include <QWidget>
+
+class VulkanSurface;
 
 class Canvas : public QWidget {
     Q_OBJECT
 public:
-    explicit Canvas(const SurfaceFactory &createSurface);
-    void present(film::RenderRequest frame, const QString &path, bool newSource);
+    Canvas();
+    void present(film::ImagePtr frame, const QString &newPath = {});
     void resetView();
     void setZoom(double factor);
 
@@ -29,7 +32,7 @@ protected:
 private:
     void refresh();
     void zoomAt(double factor, QPointF anchor);
-    PhotoSurface *surface;
+    VulkanSurface *surface;
     QSize imageSize;
     QRectF destination;
     QString filename;

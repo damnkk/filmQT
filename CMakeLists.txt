@@ -3,6 +3,7 @@ project(FilmQT VERSION 0.1.0 LANGUAGES CXX)
 
 option(FILMQT_BUILD_UI "Build the Qt editor" ON)
 include(CTest)
+find_package(Vulkan REQUIRED)
 find_package(OpenImageIO CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 if(MSVC)
@@ -12,19 +13,17 @@ endif()
 add_library(FilmEngine STATIC
     src/engine/Json.cpp src/engine/Json.h
     src/engine/Image.h src/engine/Image.cpp
-    src/engine/Parameters.h src/engine/Renderer.h src/engine/PreviewRenderer.cpp
+    src/engine/Engine.h src/engine/Engine.cpp
+    src/engine/VulkanImage.h src/engine/Parameters.h
 )
 target_compile_features(FilmEngine PUBLIC cxx_std_17)
 target_include_directories(FilmEngine PUBLIC src)
-target_link_libraries(FilmEngine PUBLIC nlohmann_json::nlohmann_json PRIVATE OpenImageIO::OpenImageIO)
-
-add_library(FilmEditor STATIC src/editor/Editor.h src/editor/Editor.cpp)
-target_link_libraries(FilmEditor PUBLIC FilmEngine)
+target_link_libraries(FilmEngine PUBLIC Vulkan::Vulkan nlohmann_json::nlohmann_json PRIVATE OpenImageIO::OpenImageIO)
 
 if(BUILD_TESTING)
-    add_executable(EditorTests tests/EditorTests.cpp)
-    target_link_libraries(EditorTests PRIVATE FilmEditor)
-    add_test(NAME editor COMMAND EditorTests)
+    add_executable(EngineTests tests/EngineTests.cpp)
+    target_link_libraries(EngineTests PRIVATE FilmEngine)
+    add_test(NAME engine COMMAND EngineTests)
 endif()
 
 if(NOT FILMQT_BUILD_UI)
@@ -65,7 +64,6 @@ if(MSVC AND NOT CMAKE_CONFIGURATION_TYPES)
     endif()
 endif()
 
-find_package(Vulkan REQUIRED)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets GuiPrivate)
 if(MSVC AND NOT CMAKE_CONFIGURATION_TYPES)
     foreach(_module Core Gui Widgets QWindowsIntegrationPlugin)
@@ -80,11 +78,10 @@ add_library(FilmUI STATIC
     src/ui/Canvas.cpp src/ui/Canvas.h
     src/ui/Controls.cpp src/ui/Controls.h
     src/ui/MainWindow.cpp src/ui/MainWindow.h
-    src/ui/PhotoSurface.h src/ui/RasterSurface.cpp src/ui/VulkanSurface.cpp
-    src/engine/VulkanPreview.h src/engine/VulkanPreview.cpp
+    src/ui/VulkanSurface.h src/ui/VulkanContext.cpp src/ui/VulkanSurface.cpp
 )
 set_target_properties(FilmUI PROPERTIES AUTOMOC ON)
-target_link_libraries(FilmUI PUBLIC FilmEditor Qt6::Widgets PRIVATE Qt6::GuiPrivate Vulkan::Vulkan)
+target_link_libraries(FilmUI PUBLIC FilmEngine Qt6::Widgets PRIVATE Qt6::GuiPrivate Vulkan::Vulkan)
 
 # Keep the deployed Qt DLLs and platform plugins separate across configurations.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")

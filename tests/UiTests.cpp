@@ -1,4 +1,4 @@
-﻿#include "ui/MainWindow.h"
+#include "ui/MainWindow.h"
 #include "ui/Canvas.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -7,114 +7,149 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QFile>
+#include "ui/Controls.h"
+#include "ui/VulkanSurface.h"
+#include "engine/Engine.h"
 #include <QRhiWidget>
 #include <QScreen>
 #include <QTimer>
 
+static void waitForPaint() {
+    QEventLoop loop;
+    QTimer::singleShot(500, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+static int testWindowPreview() {
+    QTemporaryDir dir;
+    QFile file(dir.filePath("preview.ppm"));
+    if (!file.open(QIODevice::WriteOnly)) return 6;
+    file.write("P6\n2 1\n255\nabcdef");
+    file.close();
+
+    film::ImagePtr uploaded;
+    auto &engine = film::Engine::instance();
+    {
+        MainWindow window;
+        window.show();
+        if (!initializeVulkanEngine(window)) return 12;
+        auto scratch = engine.createImage({8, 8}, VK_FORMAT_R16G16B16A16_SFLOAT);
+        if (!scratch->m_image || !scratch->m_view || !scratch->m_memory) return 13;
+        engine.destroyImage(scratch);
+        if (scratch) return 14;
+        auto *canvas = window.findChild<Canvas *>();
+        auto *autoPreview = window.findChild<QCheckBox *>("simulation.auto_preview");
+        auto *boost = window.findChild<QDoubleSpinBox *>("halation.boost_ev");
+        int updates = 0;
+        QObject::connect(canvas, &Canvas::statusChanged, &window, [&] { ++updates; });
+        autoPreview->setChecked(false);
+        window.open(file.fileName());
+        waitForPaint();
+        uploaded = engine.getResultImage();
+        if (!uploaded || uploaded->m_currentLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) return 7;
+        updates = 0;
+        boost->setValue(2);
+        if (updates != 0) return 15;
+        bool clicked = false;
+        for (auto *button : window.findChildren<QPushButton *>()) {
+            if (button->text() == "PREVIEW") {
+                button->click();
+                clicked = true;
+            }
+        }
+        if (!clicked || engine.getResultImage() != uploaded || updates != 1) return 8;
+        autoPreview->setChecked(true);
+        updates = 0;
+        boost->setValue(3);
+        if (updates != 1 || engine.getResultImage() != uploaded) return 16;
+        waitForPaint();
+        auto *widget = window.findChild<QRhiWidget *>();
+        if (!widget) return 9;
+        const auto pixels = widget->grabFramebuffer();
+        if (pixels.size() != QSize(2, 1) || pixels.pixelColor(0, 0) != QColor('a', 'b', 'c') ||
+            pixels.pixelColor(1, 0) != QColor('d', 'e', 'f')) return 10;
+    }
+    // This test retains the wrapper beyond Qt device teardown.
+    return uploaded->m_image || uploaded->m_device ? 11 : 0;
+}
+
 static int testVulkan() {
-    Canvas canvas(createVulkanSurface);
+    Canvas canvas;
     canvas.resize(400, 300);
     canvas.show();
+    if (!initializeVulkanEngine(canvas)) return 12;
+    film::ImagePtr result;
     auto *widget = canvas.findChild<QRhiWidget *>();
-    auto source = std::make_shared<film::Image>(film::Image{
-        2, 2, film::PixelFormat::RGB8, 8, {255,0,0, 0,255,0, 0,0, 0,0,255, 255,255,255, 0,0}});
+    QTemporaryDir dir;
+    QFile rgb(dir.filePath("rgb.ppm")), gray(dir.filePath("gray.pgm"));
+    if (!rgb.open(QIODevice::WriteOnly) || !gray.open(QIODevice::WriteOnly)) return 6;
+    rgb.write("P6\n2 2\n255\n");
+    rgb.write(QByteArray::fromHex("ff000000ff000000ffffffff"));
+    rgb.close();
+    gray.write("P5\n1 1\n255\n{");
+    gray.close();
+
+    using Trigger = film::Engine::Trigger;
+    auto &engine = film::Engine::instance();
+    film::Parameters params;
     for (int i = 0; i < 4; ++i) {
-        if (i == 3)
-            source = std::make_shared<film::Image>(film::Image{1, 1, film::PixelFormat::Gray8, 4, {123,0,0,0}});
         if (i == 2) canvas.setZoom(180);
-        else canvas.present({unsigned(i), 1, source, {}}, "test", i != 1);
-        QEventLoop loop;
-        QTimer::singleShot(500, &loop, &QEventLoop::quit);
-        loop.exec();
-        // Only the test reads the composited window.
+        else {
+            const auto path = i == 1 ? QString{} : i == 3 ? gray.fileName() : rgb.fileName();
+            const auto trigger = i == 1 ? Trigger::Preview : Trigger::Open;
+            if (!engine.dispatchCompute(params, trigger, path.toStdString())) return 4;
+            auto gpu = engine.getResultImage();
+            if (!gpu || !gpu->m_image || !gpu->m_device || gpu->m_format != VK_FORMAT_R8G8B8A8_UNORM) return 4;
+            if (i == 1 && gpu != result) return 4;
+            if (i != 1 && gpu->m_currentLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) return 4;
+            result = gpu;
+            canvas.present(gpu, path);
+        }
+        waitForPaint();
+        if (result->m_currentLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ||
+            result->m_access != VK_ACCESS_TRANSFER_READ_BIT) return 5;
+        if (widget->fixedColorBufferSize() != (i == 3 ? QSize(1, 1) : QSize(2, 2))) return 1;
+        // The desktop compositor can lag Qt submission. Poll the visible region for up to 2s.
         const auto pos = canvas.mapToGlobal(QPoint()) - canvas.screen()->geometry().topLeft();
-        const auto screen = canvas.screen()->grabWindow(0, pos.x(), pos.y(), canvas.width(), canvas.height()).toImage();
-        if (widget->fixedColorBufferSize() != QSize(source->width, source->height) || screen.isNull()) return 1;
         const int delta = qRound(widget->width() * canvas.devicePixelRatioF() / 4);
-        const QPoint center(screen.width() / 2, screen.height() / 2);
-        const auto color = screen.pixelColor(center - QPoint(delta, delta));
-        if (i == 3) {
-            if (color != QColor(123,123,123)) return 2;
-        } else if (color != QColor(Qt::red) ||
-                   screen.pixelColor(center + QPoint(delta, -delta)) != QColor(Qt::green) ||
-                   screen.pixelColor(center + QPoint(-delta, delta)) != QColor(Qt::blue)) {
-            return 3;
+        for (int attempt = 0; ; ++attempt) {
+            const auto screen = canvas.screen()->grabWindow(
+                0, pos.x(), pos.y(), canvas.width(), canvas.height()).toImage();
+            if (screen.isNull()) return 1;
+            const QPoint center(screen.width() / 2, screen.height() / 2);
+            const auto first = screen.pixelColor(center - QPoint(delta, delta));
+            const auto second = screen.pixelColor(center + QPoint(delta, -delta));
+            const auto third = screen.pixelColor(center + QPoint(-delta, delta));
+            if (i == 3 ? first == QColor(123,123,123) :
+                first == QColor(Qt::red) && second == QColor(Qt::green) && third == QColor(Qt::blue)) break;
+            if (attempt == 4) {
+                qWarning() << "Unexpected preview" << i << pos << widget->geometry()
+                           << first << second << third << widget->grabFramebuffer().pixelColor(0,0);
+                return 3;
+            }
+            waitForPaint();
         }
     }
     return 0;
 }
 
-struct RecordingRenderer : film::Renderer {
-    std::vector<film::RenderRequest> requests;
-    void submit(film::RenderRequest request, Completion complete) override {
-        requests.push_back(request);
-        film::PreviewRenderer{}.submit(std::move(request), std::move(complete));
-    }
-};
-
-struct TestSurface : PhotoSurface {
-    using PhotoSurface::PhotoSurface;
-    Viewport view;
-    int frames = 0;
-    void present(film::RenderRequest) override { ++frames; }
-    void setView(const Viewport &next) override { view = next; }
-};
-
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setStyle("Fusion");
+    if (app.arguments().contains("--window-preview")) return testWindowPreview();
     if (app.arguments().contains("--vulkan")) return testVulkan();
-    RecordingRenderer renderer;
-    film::Editor editor(renderer);
-    TestSurface *surface = nullptr;
-    MainWindow window(editor, [&](QWidget *parent) { return surface = new TestSurface(parent); });
-    window.setAttribute(Qt::WA_DontShowOnScreen);
-    window.show();
-    app.processEvents();
-
-    QTemporaryDir dir;
-    const auto path = dir.filePath("test.ppm");
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) qFatal("Cannot create test image");
-    file.write("P6\n2 1\n255\nabcdef");
-    file.close();
-    window.open(path);
-    auto *canvas = window.findChild<Canvas *>();
-    const auto extent = surface->view.extent;
-    for (int factor : {1, 2, 4}) {
-        canvas->setZoom(factor);
-        if (surface->view.extent != extent || surface->view.destination.width() != 2 * factor)
-            qFatal("Unexpected viewport transformation");
-    }
-    if (renderer.requests.size() != 1) qFatal("Zoom triggered processing");
-
-    window.findChild<QDoubleSpinBox *>("halation.halation_strength.1")->setValue(0.125);
-    window.findChild<QSpinBox *>("halation.halation_n_bounces")->setValue(4);
-    window.findChild<QComboBox *>("simulation.film_stock")->setCurrentIndex(0);
-    window.findChild<QCheckBox *>("camera.auto_exposure")->setChecked(false);
-    if (renderer.requests.size() != 5 || surface->frames != 5 || surface->view.destination.width() != 8)
-        qFatal("Preview submission or zoom preservation failed");
-    const auto &params = renderer.requests.back().parameters;
+    Controls controls;
+    int edits = 0;
+    QObject::connect(&controls, &Controls::edited, [&] { ++edits; });
+    controls.findChild<QDoubleSpinBox *>("halation.halation_strength.1")->setValue(0.125);
+    controls.findChild<QSpinBox *>("halation.halation_n_bounces")->setValue(4);
+    controls.findChild<QComboBox *>("simulation.film_stock")->setCurrentIndex(0);
+    controls.findChild<QCheckBox *>("camera.auto_exposure")->setChecked(false);
+    const auto &params = controls.parameters();
     if (params.halation.halation_strength != std::array<double, 3>{0.08, 0.125, 0.0} ||
         params.halation.halation_n_bounces != 4 || params.camera.auto_exposure ||
         params.simulation.film_stock != "kodak_ektar_100")
         qFatal("Parameter binding mismatch");
 
-    window.findChild<QCheckBox *>("simulation.auto_preview")->setChecked(false);
-    window.findChild<QDoubleSpinBox *>("halation.boost_ev")->setValue(2);
-    if (surface->frames != 5) qFatal("Unexpected auto preview");
-    for (auto *button : window.findChildren<QPushButton *>())
-        if (button->text() == "PREVIEW") button->click();
-    if (surface->frames != 6 || renderer.requests.back().parameters.halation.boost_ev != 2)
-        qFatal("Manual preview mismatch");
-
-    Canvas raster(createRasterSurface);
-    raster.resize(400, 300);
-    raster.setAttribute(Qt::WA_DontShowOnScreen);
-    raster.show();
-    raster.present(renderer.requests.back(), path, true);
-    app.processEvents();
-    const auto output = raster.grab().toImage();
-    if (output.pixelColor(output.width() / 4, output.height() / 2) != QColor('a', 'b', 'c'))
-        qFatal("Raster preview does not match decoded RGB pixels");
+    if (edits != 4) qFatal("Expected one signal per edit");
 }

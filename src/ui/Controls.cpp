@@ -422,7 +422,7 @@ void addConfig(Controls &owner, film::Parameters &params, QVBoxLayout *page) {
 
 void Controls::setPath(const QString &path) { filePath->setText(path); }
 
-Controls::Controls(const film::Parameters &initial) : draft(initial) {
+Controls::Controls() {
     setMinimumWidth(350);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, 6, 12, 6);

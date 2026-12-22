@@ -1,22 +1,17 @@
 #pragma once
-#include "PhotoSurface.h"
-#include "editor/Editor.h"
+#include "engine/Engine.h"
 #include <QSplitter>
-#include <QTimer>
 
 class Canvas;
 class Controls;
 
 class MainWindow final : public QSplitter {
 public:
-    MainWindow(film::Editor &editor, const SurfaceFactory &createSurface);
+    MainWindow();
     void open(const QString &path);
 
 private:
-    void collectFrame();
-    film::Editor &editor;
+    void preview(film::Engine::Trigger trigger, const QString &path = {});
     Canvas *canvas;
     Controls *controls;
-    QTimer poll;
-    std::uint64_t displayedSource = 0;
 };

@@ -1,4 +1,5 @@
 #include "Canvas.h"
+#include "VulkanSurface.h"
 #include <QFileInfo>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -6,7 +7,7 @@
 #include <algorithm>
 #include <cmath>
 
-Canvas::Canvas(const SurfaceFactory &createSurface) : surface(createSurface(this)) {
+Canvas::Canvas() : surface(new VulkanSurface(this)) {
     setAcceptDrops(true);
     surface->setAttribute(Qt::WA_TransparentForMouseEvents);
     surface->hide();
@@ -14,12 +15,12 @@ Canvas::Canvas(const SurfaceFactory &createSurface) : surface(createSurface(this
     setCursor(Qt::PointingHandCursor);
 }
 
-void Canvas::present(film::RenderRequest frame, const QString &path, bool newSource) {
-    imageSize = QSize(frame.source->width, frame.source->height);
-    filename = QFileInfo(path).fileName();
+void Canvas::present(film::ImagePtr frame, const QString &newPath) {
+    imageSize = QSize(frame->m_extent.width, frame->m_extent.height);
+    if (!newPath.isEmpty()) filename = QFileInfo(newPath).fileName();
     surface->present(std::move(frame));
     setCursor(Qt::OpenHandCursor);
-    if (newSource) resetView();
+    if (!newPath.isEmpty()) resetView();
     else refresh();
 }
 
@@ -35,12 +36,8 @@ void Canvas::refresh() {
     QPointF origin = QRectF(rect()).center() + offset - QPointF(size.width(), size.height()) / 2;
     origin = QPointF(std::round(origin.x() * dpr), std::round(origin.y() * dpr)) / dpr;
     destination = QRectF(origin, size);
-    const QRect clip = destination.toAlignedRect().intersected(rect());
-    surface->setVisible(!clip.isEmpty());
-    surface->setMask(clip);
-    const QSize extent = this->size() * dpr;
-    const QRectF target(origin * dpr, size * dpr);
-    surface->setView({extent, target, target.toAlignedRect().intersected(QRect(QPoint(), extent))});
+    surface->setGeometry(destination.toRect());
+    surface->setVisible(destination.intersects(rect()));
     emit statusChanged(QString("%1    /    %2 × %3    /    %4%")
         .arg(filename).arg(pixels.width()).arg(pixels.height()).arg(zoom * 100, 0, 'f', 1));
 }
@@ -65,7 +62,6 @@ void Canvas::setZoom(double factor) {
 }
 
 void Canvas::resizeEvent(QResizeEvent *) {
-    surface->setGeometry(rect());
     refresh();
 }
 
